@@ -112,7 +112,8 @@ fun MunitterScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
         val webContentModifier = if (webViewDrawsBehindSystemBars) {
-            Modifier.fillMaxSize()
+            // The page handles the system bars. Keep the IME outside its WebView bounds.
+            Modifier.fillMaxSize().imePadding()
         } else {
             Modifier
                 .fillMaxSize()

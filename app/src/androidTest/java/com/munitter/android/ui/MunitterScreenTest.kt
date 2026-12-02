@@ -1,6 +1,14 @@
 package com.munitter.android.ui
 
 import android.graphics.Bitmap
+import android.view.View
+import android.webkit.WebView
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -11,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import com.munitter.android.web.WebFailureKind
 import com.munitter.android.web.WebUiState
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,6 +52,42 @@ class MunitterScreenTest {
 
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun edgeToEdgeWebViewResizesForKeyboardAndRecoversWhenItCloses() {
+        lateinit var host: View
+        lateinit var browser: WebView
+        composeRule.setContent {
+            host = LocalView.current
+            val context = LocalContext.current
+            browser = remember(context) { WebView(context) }
+            MunitterTheme {
+                MunitterScreen(
+                    webView = browser,
+                    state = WebUiState(hasVisibleContent = true),
+                    webViewDrawsBehindSystemBars = true,
+                    onRetry = {},
+                    onBack = {},
+                )
+            }
+        }
+        val fullHeight = composeRule.runOnIdle { browser.height }
+        val imeHeight = fullHeight / 3
+        fun setImeHeight(height: Int) = composeRule.runOnIdle {
+            val insets = WindowInsetsCompat.Builder(requireNotNull(ViewCompat.getRootWindowInsets(host)))
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, height))
+                .setVisible(WindowInsetsCompat.Type.ime(), height > 0)
+                .build()
+            ViewCompat.dispatchApplyWindowInsets(host, insets)
+        }
+        setImeHeight(imeHeight)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { assertEquals(fullHeight - imeHeight, browser.height) }
+        setImeHeight(0)
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { assertEquals(fullHeight, browser.height) }
+    }
 
     @Test
     fun loadingStateShowsLoadingPanel() {
