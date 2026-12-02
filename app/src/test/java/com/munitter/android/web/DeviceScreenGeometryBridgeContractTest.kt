@@ -1,6 +1,8 @@
 package com.munitter.android.web
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,16 +34,36 @@ class DeviceScreenGeometryBridgeContractTest {
     }
 
     @Test
+    fun `closing the keyboard restores a previously accepted window after a rejected partial surface`() {
+        val state = DeviceScreenGeometryDeliveryState()
+        state.finish(checkNotNull(state.begin("full-window", force = false)), delivered = true)
+        state.finish(checkNotNull(state.begin("partial-surface", force = false)), delivered = false)
+        assertNotNull(state.begin("full-window", force = false))
+    }
+
+    @Test
+    fun `late callbacks cannot acknowledge another attempt for the same geometry`() {
+        val state = DeviceScreenGeometryDeliveryState()
+        val older = checkNotNull(state.begin("full-window", force = false))
+        val partial = checkNotNull(state.begin("partial-surface", force = false))
+        val latest = checkNotNull(state.begin("full-window", force = false))
+        state.finish(older, delivered = true)
+        state.finish(partial, delivered = false)
+        state.finish(latest, delivered = false)
+        assertNotNull(state.begin("full-window", force = false))
+    }
+
+    @Test
     fun `delivery state deduplicates a document but permits a forced new document`() {
         val state = DeviceScreenGeometryDeliveryState()
 
-        assertTrue(state.begin("document-a", force = false))
-        assertFalse(state.begin("document-a", force = false))
-        state.finish("document-a", delivered = true)
-        assertFalse(state.begin("document-a", force = false))
-        assertTrue(state.begin("document-a", force = true))
-        state.finish("document-a", delivered = true)
+        val first = checkNotNull(state.begin("document-a", force = false))
+        assertNull(state.begin("document-a", force = false))
+        state.finish(first, delivered = true)
+        assertNull(state.begin("document-a", force = false))
+        val forced = checkNotNull(state.begin("document-a", force = true))
+        state.finish(forced, delivered = true)
         state.resetDocument()
-        assertTrue(state.begin("document-a", force = false))
+        assertNotNull(state.begin("document-a", force = false))
     }
 }

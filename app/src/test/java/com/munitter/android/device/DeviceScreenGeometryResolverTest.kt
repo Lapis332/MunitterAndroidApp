@@ -34,6 +34,72 @@ class DeviceScreenGeometryResolverTest {
     }
 
     @Test
+    fun `navigation bar content corners do not replace window corners or discard valid insets`() {
+        val bounds = DeviceScreenRect(0, 0, 720, 1472)
+        val safeInsets = DeviceScreenInsets(top = 136, bottom = 86)
+        val geometry = resolver.resolve(
+            input(
+                bounds = bounds,
+                viewport = DeviceScreenViewport(bounds.width, bounds.height),
+                safeAreaInsets = safeInsets,
+                corners = AndroidRoundedCornersInput(
+                    topLeft = presentCorner(47, 47, 47),
+                    topRight = presentCorner(47, 673, 47),
+                    bottomRight = presentCorner(48, 672, 1338),
+                    bottomLeft = presentCorner(48, 48, 1338),
+                ),
+            ),
+        )
+
+        assertEquals(DeviceScreenGeometryResolver.PARTIAL_NATIVE_SOURCE, geometry.source)
+        assertEquals(DeviceScreenGeometryConfidence.MEDIUM, geometry.confidence)
+        assertEquals(DeviceScreenPoint(47, 47), geometry.corners.topLeft.center)
+        assertEquals(DeviceScreenPoint(673, 47), geometry.corners.topRight.center)
+        for (corner in listOf(geometry.corners.bottomLeft, geometry.corners.bottomRight)) {
+            assertEquals(DeviceScreenGeometryResolver.CORNER_FALLBACK_SOURCE, corner.source)
+            assertEquals(DeviceScreenRadius(0, 0), corner.radius)
+            assertNull(corner.center)
+        }
+        assertEquals(safeInsets, geometry.safeAreaInsets)
+        assertEquals(safeInsets, geometry.stableSafeAreaInsets)
+    }
+
+    @Test
+    fun `one content corner in a rotated window preserves the other physical corners`() {
+        val bounds = DeviceScreenRect(0, 0, 1472, 720)
+        val insets = DeviceScreenInsets(right = 86)
+        val geometry = resolver.resolve(
+            input(
+                bounds = bounds,
+                viewport = DeviceScreenViewport(bounds.width, bounds.height),
+                rotationDegrees = 90,
+                safeAreaInsets = insets,
+                corners = AndroidRoundedCornersInput(
+                    topLeft = presentCorner(48, 48, 48),
+                    topRight = presentCorner(48, 1338, 48),
+                    bottomRight = presentCorner(48, 1424, 672),
+                    bottomLeft = presentCorner(48, 48, 672),
+                ),
+            ),
+        )
+        assertEquals(DeviceScreenGeometryResolver.PARTIAL_NATIVE_SOURCE, geometry.source)
+        assertNull(geometry.corners.topRight.center)
+        assertEquals(DeviceScreenPoint(1424, 672), geometry.corners.bottomRight.center)
+        assertEquals(insets, geometry.safeAreaInsets)
+        assertEquals(DeviceScreenOrientation("landscape-primary", 90), geometry.orientation)
+    }
+
+    @Test
+    fun `gesture navigation inset does not move a measured full window corner`() {
+        val insets = DeviceScreenInsets(bottom = 24)
+        val geometry = resolver.resolve(input(corners = allPresentCorners(), safeAreaInsets = insets))
+        assertFalse(geometry.fallback)
+        assertEquals(DeviceScreenGeometryResolver.NATIVE_SOURCE, geometry.source)
+        assertEquals(DeviceScreenPoint(967, 2227), geometry.corners.bottomRight.center)
+        assertEquals(insets, geometry.safeAreaInsets)
+    }
+
+    @Test
     fun `missing api 31 corners use explicit low confidence zero fallback only where missing`() {
         val geometry = resolver.resolve(
             input(

@@ -56,25 +56,27 @@ internal class DeviceScreenGeometryDeliveryScriptBuilder(
 }
 
 internal class DeviceScreenGeometryDeliveryState {
-    private var lastDeliveredKey: String? = null
-    private var inFlightKey: String? = null
+    class Attempt(val key: String)
 
-    fun begin(key: String, force: Boolean): Boolean {
-        if (inFlightKey == key) return false
-        if (!force && lastDeliveredKey == key) return false
-        inFlightKey = key
-        return true
+    private var lastDeliveredKey: String? = null
+    private var inFlight: Attempt? = null
+
+    fun begin(key: String, force: Boolean): Attempt? {
+        if (inFlight?.key == key || (!force && lastDeliveredKey == key)) return null
+        // A rejected replacement also changes the document to its web fallback.
+        lastDeliveredKey = null
+        return Attempt(key).also { inFlight = it }
     }
 
-    fun finish(key: String, delivered: Boolean) {
-        if (inFlightKey != key) return
-        inFlightKey = null
-        if (delivered) lastDeliveredKey = key
+    fun finish(attempt: Attempt, delivered: Boolean) {
+        if (inFlight !== attempt) return
+        inFlight = null
+        if (delivered) lastDeliveredKey = attempt.key
     }
 
     fun resetDocument() {
         lastDeliveredKey = null
-        inFlightKey = null
+        inFlight = null
     }
 }
 
@@ -200,18 +202,18 @@ class DeviceScreenGeometryBridge(
         val documentUrl = webView.url
         if (!originPolicy.isAllowedDocument(documentUrl)) return
         val deliveryKey = "$documentGeneration\n$documentUrl\n$payloadJson"
-        if (!deliveryState.begin(deliveryKey, forceDelivery)) return
+        val attempt = deliveryState.begin(deliveryKey, forceDelivery) ?: return
 
         val script = scriptBuilder.build(payloadJson)
         runCatching {
             webView.evaluateJavascript(script) { rawResult ->
                 deliveryState.finish(
-                    key = deliveryKey,
+                    attempt = attempt,
                     delivered = rawResult?.trim().equals("true", ignoreCase = true),
                 )
             }
         }.onFailure { error ->
-            deliveryState.finish(deliveryKey, delivered = false)
+            deliveryState.finish(attempt, delivered = false)
             if (developmentLoggingEnabled) {
                 Log.w(LOG_TAG, "Native geometry delivery failed reason=$reason", error)
             }
