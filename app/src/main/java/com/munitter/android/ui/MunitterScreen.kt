@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -111,9 +112,10 @@ fun MunitterScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        val webContentModifier = if (webViewDrawsBehindSystemBars) {
-            // The page handles the system bars. Keep the IME outside its WebView bounds.
-            Modifier.fillMaxSize().imePadding()
+        val keyboardResizesWindow = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val webContentModifier = if (webViewDrawsBehindSystemBars && !keyboardResizesWindow) {
+            // The page draws into the system bars only while it covers the full window.
+            Modifier.fillMaxSize()
         } else {
             Modifier
                 .fillMaxSize()

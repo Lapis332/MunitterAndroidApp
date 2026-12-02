@@ -73,20 +73,33 @@ class MunitterScreenTest {
             }
         }
         val fullHeight = composeRule.runOnIdle { browser.height }
+        val fullWidth = composeRule.runOnIdle { browser.width }
         val imeHeight = fullHeight / 3
+        val statusHeight = 48
+        val sideInset = 24
         fun setImeHeight(height: Int) = composeRule.runOnIdle {
             val insets = WindowInsetsCompat.Builder(requireNotNull(ViewCompat.getRootWindowInsets(host)))
                 .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, height))
+                .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, statusHeight, 0, 0))
+                .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(sideInset, 0, 0, 0))
+                .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 30))
+                .setVisible(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars(), true)
                 .setVisible(WindowInsetsCompat.Type.ime(), height > 0)
                 .build()
             ViewCompat.dispatchApplyWindowInsets(host, insets)
         }
         setImeHeight(imeHeight)
         composeRule.waitForIdle()
-        composeRule.runOnIdle { assertEquals(fullHeight - imeHeight, browser.height) }
+        composeRule.runOnIdle {
+            assertEquals(fullHeight - statusHeight - imeHeight, browser.height)
+            assertEquals(fullWidth - sideInset, browser.width)
+        }
         setImeHeight(0)
         composeRule.waitForIdle()
-        composeRule.runOnIdle { assertEquals(fullHeight, browser.height) }
+        composeRule.runOnIdle {
+            assertEquals(fullHeight, browser.height)
+            assertEquals(fullWidth, browser.width)
+        }
     }
 
     @Test
