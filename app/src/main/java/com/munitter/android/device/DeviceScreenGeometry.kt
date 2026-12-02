@@ -2,6 +2,7 @@ package com.munitter.android.device
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
 
 enum class DeviceScreenGeometryConfidence(val wireValue: String) {
     HIGH("high"),
@@ -179,7 +180,15 @@ data class AndroidDeviceScreenGeometryInput(
 
 class DeviceScreenGeometryResolver {
     fun resolve(input: AndroidDeviceScreenGeometryInput): DeviceScreenGeometry {
-        val observations = input.roundedCorners.observations
+        val bounds = input.windowBounds
+        val reported = input.roundedCorners
+        val windowCorners = AndroidRoundedCornersInput(
+            windowCorner(reported.topLeft, bounds, bounds.left, bounds.top),
+            windowCorner(reported.topRight, bounds, bounds.right, bounds.top),
+            windowCorner(reported.bottomRight, bounds, bounds.right, bounds.bottom),
+            windowCorner(reported.bottomLeft, bounds, bounds.left, bounds.bottom),
+        )
+        val observations = windowCorners.observations
         val unavailableCount = observations.count {
             it.status == AndroidRoundedCornerStatus.OUTSIDE_OR_UNAVAILABLE
         }
@@ -215,10 +224,10 @@ class DeviceScreenGeometryResolver {
             )
         } else {
             DeviceScreenCorners(
-                topLeft = resolveCorner(input.roundedCorners.topLeft),
-                topRight = resolveCorner(input.roundedCorners.topRight),
-                bottomRight = resolveCorner(input.roundedCorners.bottomRight),
-                bottomLeft = resolveCorner(input.roundedCorners.bottomLeft),
+                topLeft = resolveCorner(windowCorners.topLeft),
+                topRight = resolveCorner(windowCorners.topRight),
+                bottomRight = resolveCorner(windowCorners.bottomRight),
+                bottomLeft = resolveCorner(windowCorners.bottomLeft),
             )
         }
 
@@ -241,6 +250,26 @@ class DeviceScreenGeometryResolver {
             confidence = confidence,
             fallback = fallback,
         )
+    }
+
+    private fun windowCorner(
+        observation: AndroidRoundedCornerObservation,
+        bounds: DeviceScreenRect,
+        edgeX: Int,
+        edgeY: Int,
+    ): AndroidRoundedCornerObservation {
+        val corner = observation.geometry ?: return observation
+        val radius = corner.radius
+        val center = corner.center
+        // WindowInsets can describe the edge of the navigation bar's content area.
+        // Only a curve tangent to both window edges is a window corner.
+        val tolerance = maxOf(1.5, radius * 0.03)
+        val horizontalDistance = abs(center.x.toDouble() - edgeX)
+        val verticalDistance = abs(center.y.toDouble() - edgeY)
+        val fits = radius > 0 && radius <= minOf(bounds.width, bounds.height) / 2.0 + 0.5 &&
+            center.x in bounds.left..bounds.right && center.y in bounds.top..bounds.bottom &&
+            abs(horizontalDistance - radius) <= tolerance && abs(verticalDistance - radius) <= tolerance
+        return if (fits) observation else AndroidRoundedCornerObservation(AndroidRoundedCornerStatus.OUTSIDE_OR_UNAVAILABLE)
     }
 
     private fun resolveCorner(observation: AndroidRoundedCornerObservation): DeviceScreenCorner {
