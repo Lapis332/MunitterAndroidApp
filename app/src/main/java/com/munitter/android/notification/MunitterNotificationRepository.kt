@@ -25,10 +25,15 @@ internal sealed interface NotificationReadResult {
 }
 
 internal sealed interface NotificationCountResult {
-    data class Count(val value: Int) : NotificationCountResult
+    data class Count(val value: Int, val currentAccountUserId: Long?) : NotificationCountResult
     data object Unauthorized : NotificationCountResult
     data object RetryableFailure : NotificationCountResult
 }
+
+internal data class NotificationDmRetractions(
+    val deletedIds: Set<String> = emptySet(),
+    val previewIds: Set<String> = emptySet(),
+)
 
 internal class MunitterNotificationRepository(
     readCookie: () -> String? = {
@@ -53,9 +58,100 @@ internal class MunitterNotificationRepository(
         val response = request("api/realtime/ui-state", cookie) ?: return NotificationCountResult.RetryableFailure
         if (response.status == 401 || response.status == 403) return NotificationCountResult.Unauthorized
         if (response.status != 200) return NotificationCountResult.RetryableFailure
-        val count = NotificationDeviceUnreadParser.parse(response.body) ?: return NotificationCountResult.RetryableFailure
-        return NotificationCountResult.Count(count)
+        val root = runCatching { JSONObject(response.body) }.getOrNull() ?: return NotificationCountResult.RetryableFailure
+        val count = NotificationDeviceUnreadParser.fromObject(root) ?: return NotificationCountResult.RetryableFailure
+        val account = (root.opt("currentAccountUserId") as? Number)?.toString()?.toLongOrNull()?.takeIf { it > 0L }
+        return NotificationCountResult.Count(count, account)
     }
+
+    fun fetchDmRetractions(
+        activeIds: Set<String>,
+        deliveredPreviewIds: Set<String>,
+        currentAccountUserId: Long?,
+        session: NotificationRequestSession,
+    ): NotificationDmRetractions {
+        val none = NotificationDmRetractions()
+        val activeMessages = activeIds.mapNotNull { id ->
+            NotificationTapPolicy.dmIdentity(id)?.takeIf {
+                currentAccountUserId == null || it.recipientId == currentAccountUserId
+            }?.let { id to it }
+        }.toMap()
+        if (activeMessages.isEmpty() || !isCurrentSession(session)) return none
+        val messageIds = activeMessages.values.map { it.messageId }.distinct()
+        // Older servers may omit the selected account in ui-state. Retain the
+        // original recall lookup, with no preview IDs until ownership is known.
+        val previewMessageIds = if (currentAccountUserId == null) emptySet() else
+            deliveredPreviewIds.mapNotNull { activeMessages[it]?.messageId }.toSet()
+        val cookie = session.cookie ?: return none
+        val csrf = request("api/security/antiforgery", cookie) ?: return none
+        if (csrf.status != 200 || !isCurrentSession(session)) return none
+        val token = parseAntiforgeryToken(csrf.body) ?: return none
+        val requestCookie = NotificationAntiforgeryCookie.merge(cookie, csrf.setCookies) ?: return none
+        val deleted = mutableSetOf<String>()
+        val previews = mutableSetOf<String>()
+        var responseAccount = currentAccountUserId
+        for (batch in messageIds.chunked(64)) {
+            if (!isCurrentSession(session)) return none
+            val previewBatch = batch.filter { it in previewMessageIds }
+            val root = requestDmRetractionBatch(batch, previewBatch, requestCookie, token) ?: break
+            val account = retractionAccountId(root) ?: return none
+            if (responseAccount != null && responseAccount != account) return none
+            responseAccount = account
+
+            val requested = batch.map { "dm:$it:$account" }.filter(activeMessages::containsKey).toSet()
+            val requestedPreviews = previewBatch.map { "dm:$it:$account" }.toSet().intersect(requested)
+            val deletedBatch = matchingRetractionIds(root.optJSONArray("retractedNotificationIds"), requested, batch.size)
+                ?: break
+            val previewIds = matchingRetractionIds(
+                root.optJSONArray("retractedPreviewNotificationIds"), requestedPreviews, batch.size,
+            )
+            if (previewIds != null) {
+                deleted += deletedBatch
+                previews += previewIds
+                continue
+            }
+
+            // A legacy response can combine the reasons. Recheck ambiguous hits
+            // without preview IDs before treating them as permanent deletions.
+            val ambiguous = deletedBatch.intersect(requestedPreviews)
+            deleted += deletedBatch - ambiguous
+            if (ambiguous.isEmpty()) continue
+            if (!isCurrentSession(session)) return none
+            val legacyBatch = ambiguous.map { activeMessages.getValue(it).messageId }
+            val legacy = requestDmRetractionBatch(legacyBatch, emptyList(), requestCookie, token) ?: break
+            if (retractionAccountId(legacy) != account) return none
+            deleted += matchingRetractionIds(legacy.optJSONArray("retractedNotificationIds"), ambiguous, legacyBatch.size)
+                ?: break
+        }
+        return if (isCurrentSession(session)) NotificationDmRetractions(deleted, previews - deleted) else none
+    }
+
+    private fun requestDmRetractionBatch(
+        messageIds: List<Long>, previewMessageIds: List<Long>, cookie: String, token: String,
+    ): JSONObject? {
+        val form = buildList {
+            messageIds.forEach { add("messageIds=$it") }
+            previewMessageIds.forEach { add("previewMessageIds=$it") }
+        }.joinToString("&")
+        val response = request("Notifications?handler=NativeDmRetractions", cookie, form, token, formEncoded = true)
+            ?: return null
+        return if (response.status == 200) runCatching { JSONObject(response.body) }.getOrNull() else null
+    }
+
+    private fun retractionAccountId(root: JSONObject): Long? {
+        val raw = root.opt("accountUserId") as? String ?: return null
+        return raw.toLongOrNull()?.takeIf { it > 0L && it.toString() == raw }
+    }
+
+    private fun matchingRetractionIds(values: JSONArray?, requested: Set<String>, limit: Int): Set<String>? {
+        if (values == null || values.length() > limit) return null
+        return (0 until values.length()).mapNotNull { values.opt(it) as? String }
+            .filter { it in requested }.toSet()
+    }
+
+    private fun parseAntiforgeryToken(body: String): String? =
+        runCatching { JSONObject(body).opt("requestToken") as? String }.getOrNull()
+            ?.takeIf { it.isNotBlank() && it.length <= 8192 && it.none { c -> c == '\r' || c == '\n' } }
 
     fun acknowledgeRead(id: String, session: NotificationRequestSession): NotificationReadResult {
         val canonical = NotificationTapPolicy.ordinaryId(id) ?: return NotificationReadResult.RetryableFailure
@@ -70,9 +166,7 @@ internal class MunitterNotificationRepository(
         val csrf = request("api/security/antiforgery", cookie) ?: return NotificationReadResult.RetryableFailure
         if (csrf.status == 401 || csrf.status == 403) return NotificationReadResult.Unauthorized
         if (csrf.status != 200 || !isCurrentSession(session)) return NotificationReadResult.RetryableFailure
-        val token = runCatching { JSONObject(csrf.body).opt("requestToken") as? String }.getOrNull()
-            ?.takeIf { it.isNotBlank() && it.length <= 8192 && it.none { c -> c == '\r' || c == '\n' } }
-            ?: return NotificationReadResult.RetryableFailure
+        val token = parseAntiforgeryToken(csrf.body) ?: return NotificationReadResult.RetryableFailure
         val requestCookie = NotificationAntiforgeryCookie.merge(cookie, csrf.setCookies)
             ?: return NotificationReadResult.RetryableFailure
         val dm = NotificationTapPolicy.dmIdentity(canonical)

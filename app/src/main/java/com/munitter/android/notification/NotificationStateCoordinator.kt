@@ -23,6 +23,7 @@ internal data class NotificationState(
     val sourcesById: Map<String, Set<String>> = emptyMap(),
     val unreadCount: Int? = null,
     val readSources: Set<String> = emptySet(),
+    val retractedPreviewIds: Set<String> = emptySet(),
 )
 
 internal data class NotificationSyncTicket(val request: Long, val revision: Long)
@@ -60,17 +61,30 @@ internal class NotificationStateCoordinator(
         .filter { it.startsWith("user-") || it.startsWith("group-") }.toSet()
 
     @Synchronized
+    fun activeDmIds(ticket: NotificationSyncTicket): Set<String>? =
+        if (isCurrent(ticket)) read().sourcesById.keys.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
+        else null
+
+    @Synchronized
     fun applyRefresh(
         ticket: NotificationSyncTicket,
         items: List<MunitterNotification>,
         authoritativeCount: Int?,
         publish: (NotificationMutation) -> Unit,
+        retractions: NotificationDmRetractions = NotificationDmRetractions(),
+        deliveredPreviewIds: Set<String> = emptySet(),
     ): NotificationMutation? {
         if (!isCurrent(ticket)) return null
         val before = read()
+        val invalidatedPreviews = retractions.previewIds.filter { NotificationTapPolicy.dmIdentity(it) != null }
+        val retractedPreviewIds = recentIds(before.retractedPreviewIds + invalidatedPreviews)
         if (NotificationUnreadCount.isAuthoritativelyEmpty(authoritativeCount)) {
             return commit(
-                NotificationState(unreadCount = 0, readSources = recentReads(before.readSources + before.sourcesById.values.flatten())),
+                NotificationState(
+                    unreadCount = 0,
+                    readSources = recentIds(before.readSources + before.sourcesById.values.flatten()),
+                    retractedPreviewIds = retractedPreviewIds,
+                ),
                 emptySet(), emptyList(), emptySet(), true, publish,
             )
         }
@@ -79,6 +93,19 @@ internal class NotificationStateCoordinator(
         val canceled = mutableSetOf<String>()
         val shown = mutableListOf<MunitterNotification>()
         val alerts = mutableSetOf<String>()
+        val deletedIds = retractions.deletedIds.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
+        deletedIds.forEach { id ->
+            if (active.remove(id) != null) {
+                readSources += id
+                canceled += id
+            }
+        }
+        for (id in invalidatedPreviews) {
+            if (id in deliveredPreviewIds) {
+                active.remove(id)
+                canceled += id
+            }
+        }
         // These legacy IDs were emitted before a database identity existed;
         // they cannot identify a real server row and must not survive refresh.
         active.keys.filter(NotificationIdentity::isUnpersisted).forEach {
@@ -95,6 +122,7 @@ internal class NotificationStateCoordinator(
             }
         for (item in items) {
             val id = NotificationIdentity.canonical(item.id)
+            if (id in canceled && id in deletedIds) continue
             val sources = item.sourceNotificationIds.map(NotificationIdentity::canonical).toSet()
             val matchingRecords = active.filter { (activeId, activeSources) ->
                 NotificationIdentity.canonical(activeId) == id || activeSources.any { it in sources }
@@ -124,7 +152,7 @@ internal class NotificationStateCoordinator(
         // omits DMs. Absence alone is not read evidence. Explicit source IDs and
         // the authoritative zero are the safe cancellation signals.
         return commit(
-            NotificationState(active, authoritativeCount ?: before.unreadCount, recentReads(readSources)),
+            NotificationState(active, authoritativeCount ?: before.unreadCount, recentIds(readSources), retractedPreviewIds),
             canceled, shown, alerts, false, publish,
         )
     }
@@ -141,6 +169,9 @@ internal class NotificationStateCoordinator(
         // HTTP read evidence is stronger than an out-of-order push for that
         // same source. A later HTTP unread row can explicitly restore it.
         if (source in before.readSources) return null
+        // A relabel invalidates delayed copies of that preview, but the same
+        // notification may still be delivered with safe text.
+        if (notification.dmTextPreview && source in before.retractedPreviewIds) return null
         val matches = before.sourcesById.filter { (id, sources) ->
             NotificationIdentity.canonical(id) == source || source in sources
         }
@@ -158,7 +189,7 @@ internal class NotificationStateCoordinator(
         val sources = matches.values.flatten().toSet() + source
         active[id] = sources
         return commit(
-            NotificationState(active, authoritativeCount ?: before.unreadCount?.coerceAtLeast(1), before.readSources),
+            before.copy(sourcesById = active, unreadCount = authoritativeCount ?: before.unreadCount?.coerceAtLeast(1)),
             canceled,
             listOf(notification.copy(id = id, sourceNotificationIds = sources)),
             if (matches.isEmpty()) setOf(id) else emptySet(),
@@ -180,8 +211,11 @@ internal class NotificationStateCoordinator(
         val before = read()
         if (authoritativeCount == 0) {
             return commit(
-                NotificationState(unreadCount = 0,
-                    readSources = recentReads(before.readSources + sources + before.sourcesById.values.flatten())),
+                before.copy(
+                    sourcesById = emptyMap(),
+                    unreadCount = 0,
+                    readSources = recentIds(before.readSources + sources + before.sourcesById.values.flatten()),
+                ),
                 emptySet(), emptyList(), emptySet(), true, publish,
             )
         }
@@ -198,7 +232,7 @@ internal class NotificationStateCoordinator(
             }
         }
         return commit(
-            NotificationState(active, authoritativeCount, recentReads(before.readSources + sources)),
+            before.copy(sourcesById = active, unreadCount = authoritativeCount, readSources = recentIds(before.readSources + sources)),
             canceled, emptyList(), emptySet(), false, publish,
         )
     }
@@ -220,7 +254,7 @@ internal class NotificationStateCoordinator(
     private fun isCurrent(ticket: NotificationSyncTicket): Boolean =
         ticket.request == latestRequest && ticket.revision == revision
 
-    private fun recentReads(sources: Set<String>): Set<String> = sources.toList().takeLast(512).toSet()
+    private fun recentIds(ids: Set<String>): Set<String> = ids.toList().takeLast(512).toSet()
 
     private fun commit(
         state: NotificationState,
