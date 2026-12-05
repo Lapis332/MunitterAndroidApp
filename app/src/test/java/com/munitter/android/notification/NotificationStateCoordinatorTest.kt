@@ -58,6 +58,24 @@ class NotificationStateCoordinatorTest {
     }
 
     @Test
+    fun `a later replacement of the same dm invalidates the retraction response`() {
+        val fixture = Fixture()
+        val dmId = "dm:19:7"
+        fixture.coordinator.applyPush(row(dmId).copy(dmTextPreview = true), 2, fixture::publish)
+        fixture.push("user:42", 2)
+        val ticket = fixture.coordinator.beginSync()
+        assertEquals(setOf(dmId), fixture.coordinator.activeDmIds(ticket))
+
+        fixture.push(dmId, 2)
+
+        assertNull(fixture.coordinator.activeDmIds(ticket))
+        assertNull(fixture.coordinator.applyRefresh(ticket, emptyList(), 2,
+            fixture::publish, retractedDmIDs = setOf(dmId)))
+        assertEquals(setOf(dmId, "user-42"), fixture.nativeIds)
+        assertEquals(2, fixture.badge)
+    }
+
+    @Test
     fun `confirmed dm read suppresses delayed same push and avatar but allows next message`() {
         val fixture = Fixture()
         val prior = fixture.push("dm:19:7", 2)!!

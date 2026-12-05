@@ -60,7 +60,9 @@ internal class NotificationStateCoordinator(
         .filter { it.startsWith("user-") || it.startsWith("group-") }.toSet()
 
     @Synchronized
-    fun activeDmIDs(): Set<String> = read().sourcesById.keys.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
+    fun activeDmIds(ticket: NotificationSyncTicket): Set<String>? =
+        if (isCurrent(ticket)) read().sourcesById.keys.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
+        else null
 
     @Synchronized
     fun applyRefresh(

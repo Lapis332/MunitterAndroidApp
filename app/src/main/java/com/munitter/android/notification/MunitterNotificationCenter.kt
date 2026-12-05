@@ -11,6 +11,7 @@ import android.graphics.Bitmap
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -73,6 +74,10 @@ class MunitterNotificationCenter(context: Context) {
             .setNumber(1)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         applyActorPresentation(builder, notification, actorAvatar)
+        if (notification.dmTextPreview && notification.mediaPreviewAllowed && !notification.sensitiveMedia &&
+            NotificationTapPolicy.dmIdentity(notification.id) != null) {
+            builder.addExtras(Bundle().apply { putString(DM_TEXT_PREVIEW_ID, notification.id) })
+        }
         if (!alert) builder.setSilent(true)
         notificationManager.notify(NotificationId.from(notification.id), builder.build())
     }
@@ -172,6 +177,20 @@ class MunitterNotificationCenter(context: Context) {
         const val EXTRA_NOTIFICATION_ID = "munitter.notification.id"
         const val EXTRA_NOTIFICATION_TAP_PROOF = "munitter.notification.tap-proof"
         private const val GROUP_KEY = "munitter.notification.group"
+        private const val DM_TEXT_PREVIEW_ID = "munitter.notification.dm_text_preview_id"
+
+        // The posted card carries the exact ID independently of process life.
+        // Dismissed, disabled and old unmarked notifications offer no preview evidence.
+        internal fun deliveredDmTextPreviewIds(context: Context): Set<String> {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return emptySet()
+            val delivered = runCatching { manager.activeNotifications }.getOrNull() ?: return emptySet()
+            return delivered.mapNotNullTo(mutableSetOf()) { entry ->
+                val id = entry.notification.extras?.getString(DM_TEXT_PREVIEW_ID)
+                id?.takeIf {
+                    NotificationTapPolicy.dmIdentity(it) != null && NotificationId.from(it) == entry.id
+                }
+            }
+        }
         private const val SUMMARY_ID = 0x4D554E
         private const val PREFERENCES = "munitter_notifications"
         private const val PERMISSION_REQUESTED = "notification_permission_requested"
