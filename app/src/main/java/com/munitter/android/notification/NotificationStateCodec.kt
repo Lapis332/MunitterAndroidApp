@@ -15,10 +15,13 @@ internal object NotificationStateCodec {
                 }
             }
             val readIds = root.optJSONArray("readSources") ?: JSONArray()
+            val previewIds = root.optJSONArray("retractedPreviewIds") ?: JSONArray()
             NotificationState(
                 records,
                 root.optInt("unreadCount", -1).takeIf { it >= 0 },
                 (0 until readIds.length()).map { readIds.getString(it) }.toSet(),
+                (0 until previewIds.length()).mapNotNull { previewIds.opt(it) as? String }
+                    .filter { NotificationTapPolicy.dmIdentity(it) != null }.takeLast(512).toSet(),
             )
         } else {
             val ids = JSONArray(legacyIds ?: "[]")
@@ -40,6 +43,9 @@ internal object NotificationStateCodec {
         }
         val root = JSONObject().put("sourcesById", sources)
             .put("readSources", JSONArray(state.readSources.toList()))
+        if (state.retractedPreviewIds.isNotEmpty()) {
+            root.put("retractedPreviewIds", JSONArray(state.retractedPreviewIds.toList()))
+        }
         state.unreadCount?.let { root.put("unreadCount", it) }
         return root.toString()
     }
