@@ -43,6 +43,21 @@ class NotificationStateCoordinatorTest {
     }
 
     @Test
+    fun `reconciliation removes only the exact retracted dm and suppresses delayed delivery`() {
+        val fixture = Fixture()
+        fixture.push("dm:19:7", 4)
+        fixture.push("dm:19:8", 4)
+        fixture.push("dm:20:7", 4)
+        fixture.push("user:42", 4)
+
+        assertNotNull(fixture.coordinator.applyRefresh(fixture.coordinator.beginSync(), emptyList(), 3,
+            fixture::publish, retractedDmIDs = setOf("dm:19:7", "user-42")))
+        assertEquals(setOf("dm:19:8", "dm:20:7", "user-42"), fixture.nativeIds)
+        assertEquals(3, fixture.badge)
+        assertNull(fixture.push("dm:19:7", 3))
+    }
+
+    @Test
     fun `confirmed dm read suppresses delayed same push and avatar but allows next message`() {
         val fixture = Fixture()
         val prior = fixture.push("dm:19:7", 2)!!

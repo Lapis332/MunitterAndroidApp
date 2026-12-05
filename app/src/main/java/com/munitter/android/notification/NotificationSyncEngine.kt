@@ -80,7 +80,11 @@ class NotificationSyncEngine(context: Context) {
         }
         currentCoroutineContext().ensureActive()
         if (!repository.isCurrentSession(session)) return@withContext superseded()
-        val mutation = coordinator.applyRefresh(ticket, items, authoritativeUnreadCount, renderer::publish)
+        val retracted = if (authoritativeUnreadCount == 0) emptySet()
+            else repository.fetchDmRetractions(coordinator.activeDmIDs(), session)
+        currentCoroutineContext().ensureActive()
+        if (!repository.isCurrentSession(session)) return@withContext superseded()
+        val mutation = coordinator.applyRefresh(ticket, items, authoritativeUnreadCount, renderer::publish, retracted)
             ?: return@withContext superseded()
         renderer.updateAvatars(mutation)
         NotificationSyncOutcome.Succeeded

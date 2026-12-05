@@ -60,11 +60,15 @@ internal class NotificationStateCoordinator(
         .filter { it.startsWith("user-") || it.startsWith("group-") }.toSet()
 
     @Synchronized
+    fun activeDmIDs(): Set<String> = read().sourcesById.keys.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
+
+    @Synchronized
     fun applyRefresh(
         ticket: NotificationSyncTicket,
         items: List<MunitterNotification>,
         authoritativeCount: Int?,
         publish: (NotificationMutation) -> Unit,
+        retractedDmIDs: Set<String> = emptySet(),
     ): NotificationMutation? {
         if (!isCurrent(ticket)) return null
         val before = read()
@@ -79,6 +83,12 @@ internal class NotificationStateCoordinator(
         val canceled = mutableSetOf<String>()
         val shown = mutableListOf<MunitterNotification>()
         val alerts = mutableSetOf<String>()
+        retractedDmIDs.filter { NotificationTapPolicy.dmIdentity(it) != null }.forEach { id ->
+            if (active.remove(id) != null) {
+                readSources += id
+                canceled += id
+            }
+        }
         // These legacy IDs were emitted before a database identity existed;
         // they cannot identify a real server row and must not survive refresh.
         active.keys.filter(NotificationIdentity::isUnpersisted).forEach {
@@ -95,6 +105,7 @@ internal class NotificationStateCoordinator(
             }
         for (item in items) {
             val id = NotificationIdentity.canonical(item.id)
+            if (id in canceled && id in retractedDmIDs) continue
             val sources = item.sourceNotificationIds.map(NotificationIdentity::canonical).toSet()
             val matchingRecords = active.filter { (activeId, activeSources) ->
                 NotificationIdentity.canonical(activeId) == id || activeSources.any { it in sources }

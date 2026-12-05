@@ -57,6 +57,38 @@ internal class MunitterNotificationRepository(
         return NotificationCountResult.Count(count)
     }
 
+    fun fetchDmRetractions(activeIDs: Set<String>, session: NotificationRequestSession): Set<String> {
+        val messageIDs = activeIDs.mapNotNull { NotificationTapPolicy.dmIdentity(it)?.messageId }.distinct()
+        if (messageIDs.isEmpty() || !isCurrentSession(session)) return emptySet()
+        val cookie = session.cookie ?: return emptySet()
+        val csrf = request("api/security/antiforgery", cookie) ?: return emptySet()
+        if (csrf.status != 200 || !isCurrentSession(session)) return emptySet()
+        val token = parseAntiforgeryToken(csrf.body) ?: return emptySet()
+        val requestCookie = NotificationAntiforgeryCookie.merge(cookie, csrf.setCookies) ?: return emptySet()
+        val retracted = mutableSetOf<String>()
+        for (batch in messageIDs.chunked(64)) {
+            if (!isCurrentSession(session)) return emptySet()
+            val form = batch.joinToString("&") { "messageIds=$it" }
+            val response = request("Notifications?handler=NativeDmRetractions", requestCookie,
+                form, token, formEncoded = true) ?: break
+            if (response.status != 200) break
+            val ids = runCatching { JSONObject(response.body).optJSONArray("retractedNotificationIds") }
+                .getOrNull() ?: break
+            if (ids.length() > batch.size) break
+            val requested = batch.toSet()
+            for (index in 0 until ids.length()) {
+                val id = ids.opt(index) as? String ?: continue
+                val identity = NotificationTapPolicy.dmIdentity(id) ?: continue
+                if (id in activeIDs && identity.messageId in requested) retracted += id
+            }
+        }
+        return if (isCurrentSession(session)) retracted else emptySet()
+    }
+
+    private fun parseAntiforgeryToken(body: String): String? =
+        runCatching { JSONObject(body).opt("requestToken") as? String }.getOrNull()
+            ?.takeIf { it.isNotBlank() && it.length <= 8192 && it.none { c -> c == '\r' || c == '\n' } }
+
     fun acknowledgeRead(id: String, session: NotificationRequestSession): NotificationReadResult {
         val canonical = NotificationTapPolicy.ordinaryId(id) ?: return NotificationReadResult.RetryableFailure
         return acknowledgeRead(NotificationTapRequest(canonical), session)
@@ -70,9 +102,7 @@ internal class MunitterNotificationRepository(
         val csrf = request("api/security/antiforgery", cookie) ?: return NotificationReadResult.RetryableFailure
         if (csrf.status == 401 || csrf.status == 403) return NotificationReadResult.Unauthorized
         if (csrf.status != 200 || !isCurrentSession(session)) return NotificationReadResult.RetryableFailure
-        val token = runCatching { JSONObject(csrf.body).opt("requestToken") as? String }.getOrNull()
-            ?.takeIf { it.isNotBlank() && it.length <= 8192 && it.none { c -> c == '\r' || c == '\n' } }
-            ?: return NotificationReadResult.RetryableFailure
+        val token = parseAntiforgeryToken(csrf.body) ?: return NotificationReadResult.RetryableFailure
         val requestCookie = NotificationAntiforgeryCookie.merge(cookie, csrf.setCookies)
             ?: return NotificationReadResult.RetryableFailure
         val dm = NotificationTapPolicy.dmIdentity(canonical)
