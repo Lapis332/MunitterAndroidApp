@@ -116,6 +116,26 @@ class NotificationStateCoordinatorTest {
     }
 
     @Test
+    fun `confirmed deletion removes a delivered dm after losing its persisted active record`() {
+        val fixture = Fixture()
+        val deletedId = "dm:19:7"
+        val remainingIds = setOf("dm:20:7", "dm:19:8", "user-42")
+        fixture.nativeIds += remainingIds + deletedId
+
+        val result = fixture.coordinator.applyRefresh(
+            fixture.coordinator.beginSync(), emptyList(), 3, fixture::publish,
+            NotificationDmRetractions(deletedIds = setOf(deletedId, "user-42")),
+        )!!
+
+        assertEquals(setOf(deletedId), result.canceledIds)
+        assertEquals(remainingIds, fixture.nativeIds)
+        assertEquals(setOf(deletedId), fixture.state.readSources)
+        assertEquals(3, fixture.badge)
+        assertNull(fixture.pushPreview(deletedId, 3))
+        assertNull(fixture.push(deletedId, 3))
+    }
+
+    @Test
     fun `confirmed dm read suppresses delayed same push and avatar but allows next message`() {
         val fixture = Fixture()
         val prior = fixture.push("dm:19:7", 2)!!

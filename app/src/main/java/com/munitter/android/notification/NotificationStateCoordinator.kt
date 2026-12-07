@@ -95,10 +95,11 @@ internal class NotificationStateCoordinator(
         val alerts = mutableSetOf<String>()
         val deletedIds = retractions.deletedIds.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
         deletedIds.forEach { id ->
-            if (active.remove(id) != null) {
-                readSources += id
-                canceled += id
-            }
+            // A delivered OS card can outlive its persisted active record.
+            // Repository-confirmed deletion still cancels it and fences replay.
+            active.remove(id)
+            readSources += id
+            canceled += id
         }
         for (id in invalidatedPreviews) {
             if (id in deliveredPreviewIds) {
