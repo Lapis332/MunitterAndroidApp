@@ -18,7 +18,8 @@ param(
     [Nullable[int]]$SwipeY1,
     [Nullable[int]]$SwipeX2,
     [Nullable[int]]$SwipeY2,
-    [int]$SwipeDurationMs = 300
+    [int]$SwipeDurationMs = 300,
+    [string]$VerifyInstalledApk
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,7 +35,7 @@ $expectedLauncherActivity = "com.munitter.android.MainActivity"
 $apkRelativePath = "app\build\outputs\apk\development\debug\app-development-debug.apk"
 $apkPath = Join-Path $repoRoot $apkRelativePath
 $expectedDeviceModel = "SM_A576Q"
-$expectedDeviceCode = "a57x"
+$expectedDeviceCodes = @("a57x", "a57xjpn")
 
 function Ensure-JavaAvailability {
     [CmdletBinding()]
@@ -195,6 +196,20 @@ function Has-CrashSignature($line, [string[]]$criticalPatterns, [string[]]$ignor
 }
 
 try {
+    $verifyInstalled = $PSBoundParameters.ContainsKey("VerifyInstalledApk")
+    if ($verifyInstalled) {
+        $referenceApk = if ($VerifyInstalledApk) {
+            Get-Item -LiteralPath $VerifyInstalledApk -ErrorAction SilentlyContinue
+        }
+        if ($referenceApk -isnot [IO.FileInfo] -or $referenceApk.Extension -ine ".apk" -or $referenceApk.Length -eq 0) {
+            Fail-Script -Step "Reference APK" -ExitCode 6 -Reason "Provide the existing Development Debug APK to compare." -Evidence @()
+        }
+        if ($SkipBuild -or $SkipInstall -or $SkipScreenshot -or $RunBasicActions -or
+            $PSBoundParameters.Keys -match "^(Tap|Swipe)") {
+            Fail-Script -Step "Verification mode" -ExitCode 6 -Reason "Installed APK verification cannot be combined with smoke actions." -Evidence @()
+        }
+    }
+
     Write-Host "===== Git status ====="
     $branch = (git -C $repoRoot rev-parse --abbrev-ref HEAD).Trim()
     $headSha = (git -C $repoRoot rev-parse HEAD).Trim()
@@ -241,7 +256,7 @@ try {
         }
         $model = $modelMatch.Groups[1].Value
         $deviceName = $deviceMatch.Groups[1].Value
-        if ($model -eq $expectedDeviceModel -and $deviceName -eq $expectedDeviceCode) {
+        if ($model -eq $expectedDeviceModel -and $expectedDeviceCodes -ccontains $deviceName) {
             $matched += [pscustomobject]@{
                 Serial = $serialCandidate
                 Model = $model
@@ -257,16 +272,45 @@ try {
         }
     }
     if ($matched.Count -eq 0) {
-        Fail-Script -Step "Device filter" -ExitCode 3 -Reason "No matching device found (state=device, model=$expectedDeviceModel, device=$expectedDeviceCode)." -Evidence @($devices.Output)
+        $deviceEvidence = if (!$verifyInstalled) { @($devices.Output) }
+        $listedDeviceCodes = $expectedDeviceCodes -join ", "
+        Fail-Script -Step "Device filter" -ExitCode 3 -Reason "No matching device found (state=device, model=$expectedDeviceModel, device=$listedDeviceCodes)." -Evidence $deviceEvidence
     }
     if ($matched.Count -gt 1) {
         $found = $matched | ForEach-Object { $_.Serial }
         Fail-Script -Step "Device filter" -ExitCode 3 -Reason "More than one matching device found; ambiguous." -Evidence @($found)
     }
 
+    $targetSerial = $matched[0].Serial
+    if ($verifyInstalled) {
+        $installed = Invoke-ADB -Adb $resolvedAdb -Arguments @("-s", $targetSerial, "shell", "pm", "path", $expectedAppId) -IgnoreError
+        $paths = @($installed.Output | Where-Object { $_ -match "^package:" })
+        if ($installed.ExitCode -ne 0 -or $paths.Count -ne 1 -or
+            $paths[0] -cnotmatch '^package:(/data/app/[A-Za-z0-9/._~+=-]+/base\.apk)\s*$') {
+            Fail-Script -Step "Installed APK" -ExitCode 10 -Reason "A single installed Development Debug base APK could not be resolved." -Evidence @()
+        }
+
+        $installedPath = $Matches[1]
+        $copy = New-TemporaryFile
+        try {
+            $pulled = Invoke-ADB -Adb $resolvedAdb -Arguments @("-s", $targetSerial, "pull", $installedPath, $copy.FullName) -IgnoreError
+            if ($pulled.ExitCode -ne 0) {
+                Fail-Script -Step "Installed APK" -ExitCode 10 -Reason "The installed APK could not be read." -Evidence @()
+            }
+            $compare = Join-Path ([Environment]::SystemDirectory) "fc.exe"
+            & $compare /b $referenceApk.FullName $copy.FullName *> $null
+            if ($LASTEXITCODE -ne 0) {
+                Fail-Script -Step "Installed APK" -ExitCode 10 -Reason "Installed APK comparison did not pass." -Evidence @()
+            }
+        } finally {
+            Remove-Item -LiteralPath $copy.FullName -Force
+        }
+        Write-StepResult -Title "Installed APK bytes" -Value "Match ($expectedAppId)"
+        exit 0
+    }
+
     Ensure-JavaAvailability
 
-    $targetSerial = $matched[0].Serial
     Write-StepResult -Title "Target serial" -Value $targetSerial
 
     if (-not $SkipBuild) {
