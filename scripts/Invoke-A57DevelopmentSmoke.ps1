@@ -35,7 +35,7 @@ $expectedLauncherActivity = "com.munitter.android.MainActivity"
 $apkRelativePath = "app\build\outputs\apk\development\debug\app-development-debug.apk"
 $apkPath = Join-Path $repoRoot $apkRelativePath
 $expectedDeviceModel = "SM_A576Q"
-$expectedDeviceCode = "a57x"
+$expectedDeviceCodes = @("a57x", "a57xjpn")
 
 function Ensure-JavaAvailability {
     [CmdletBinding()]
@@ -256,7 +256,7 @@ try {
         }
         $model = $modelMatch.Groups[1].Value
         $deviceName = $deviceMatch.Groups[1].Value
-        if ($model -eq $expectedDeviceModel -and $deviceName -eq $expectedDeviceCode) {
+        if ($model -eq $expectedDeviceModel -and $expectedDeviceCodes -ccontains $deviceName) {
             $matched += [pscustomobject]@{
                 Serial = $serialCandidate
                 Model = $model
@@ -273,7 +273,8 @@ try {
     }
     if ($matched.Count -eq 0) {
         $deviceEvidence = if (!$verifyInstalled) { @($devices.Output) }
-        Fail-Script -Step "Device filter" -ExitCode 3 -Reason "No matching device found (state=device, model=$expectedDeviceModel, device=$expectedDeviceCode)." -Evidence $deviceEvidence
+        $listedDeviceCodes = $expectedDeviceCodes -join ", "
+        Fail-Script -Step "Device filter" -ExitCode 3 -Reason "No matching device found (state=device, model=$expectedDeviceModel, device=$listedDeviceCodes)." -Evidence $deviceEvidence
     }
     if ($matched.Count -gt 1) {
         $found = $matched | ForEach-Object { $_.Serial }

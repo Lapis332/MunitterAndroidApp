@@ -17,6 +17,7 @@
 結果は `合格 / 不合格 / 未実施 / 該当なし` で記録する。スクリーンショットやログには Cookie、token、メールアドレス、DM 本文、署名 URLを残さない。
 
 既にA57に入っているDevelopment Debugのビルドを照合するときは、検証対象の正式なAPKを指定する。
+ADBの端末一覧では、モデルが `SM_A576Q` でデバイスコードが `a57x` または `a57xjpn` の場合だけ対象にする。
 
 ```powershell
 .\scripts\Invoke-A57DevelopmentSmoke.ps1 -VerifyInstalledApk C:\path\to\app-development-debug.apk
