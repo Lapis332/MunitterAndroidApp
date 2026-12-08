@@ -16,6 +16,14 @@
 
 結果は `合格 / 不合格 / 未実施 / 該当なし` で記録する。スクリーンショットやログには Cookie、token、メールアドレス、DM 本文、署名 URLを残さない。
 
+既にA57に入っているDevelopment Debugのビルドを照合するときは、検証対象の正式なAPKを指定する。
+
+```powershell
+.\scripts\Invoke-A57DevelopmentSmoke.ps1 -VerifyInstalledApk C:\path\to\app-development-debug.apk
+```
+
+このモードはAPKのバイト一致だけを確認する。端末へのインストール、アプリ起動、logcat消去は行わない。端末が未接続、APKを読み取れない、またはバイトが異なる場合は照合未通過とする。
+
 ## 1. 導入と初回起動
 
 - [ ] `むにったー DEV`と`むにったー`を同時にインストールでき、片方が他方を置換しない。
