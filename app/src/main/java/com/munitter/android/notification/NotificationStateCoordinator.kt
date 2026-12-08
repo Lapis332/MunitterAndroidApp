@@ -93,10 +93,11 @@ internal class NotificationStateCoordinator(
         val canceled = mutableSetOf<String>()
         val shown = mutableListOf<MunitterNotification>()
         val alerts = mutableSetOf<String>()
-        val deletedIds = retractions.deletedIds.filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
-        deletedIds.forEach { id ->
-            // A delivered OS card can outlive its persisted active record.
-            // Repository-confirmed deletion still cancels it and fences replay.
+        val clearedDmIds = (retractions.deletedIds + retractions.acknowledgedIds)
+            .filter { NotificationTapPolicy.dmIdentity(it) != null }.toSet()
+        clearedDmIds.forEach { id ->
+            // A confirmed deletion or read can outlive its persisted active record.
+            // Cancel the delivered card and fence replay for that source.
             active.remove(id)
             readSources += id
             canceled += id
@@ -123,7 +124,7 @@ internal class NotificationStateCoordinator(
             }
         for (item in items) {
             val id = NotificationIdentity.canonical(item.id)
-            if (id in canceled && id in deletedIds) continue
+            if (id in clearedDmIds) continue
             val sources = item.sourceNotificationIds.map(NotificationIdentity::canonical).toSet()
             val matchingRecords = active.filter { (activeId, activeSources) ->
                 NotificationIdentity.canonical(activeId) == id || activeSources.any { it in sources }

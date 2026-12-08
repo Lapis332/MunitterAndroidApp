@@ -33,6 +33,7 @@ internal sealed interface NotificationCountResult {
 internal data class NotificationDmRetractions(
     val deletedIds: Set<String> = emptySet(),
     val previewIds: Set<String> = emptySet(),
+    val acknowledgedIds: Set<String> = emptySet(),
 )
 
 internal class MunitterNotificationRepository(
@@ -89,6 +90,7 @@ internal class MunitterNotificationRepository(
         val requestCookie = NotificationAntiforgeryCookie.merge(cookie, csrf.setCookies) ?: return none
         val deleted = mutableSetOf<String>()
         val previews = mutableSetOf<String>()
+        val acknowledged = mutableSetOf<String>()
         var responseAccount = currentAccountUserId
         for (batch in messageIds.chunked(64)) {
             if (!isCurrentSession(session)) return none
@@ -105,6 +107,11 @@ internal class MunitterNotificationRepository(
             val previewIds = matchingRetractionIds(
                 root.optJSONArray("retractedPreviewNotificationIds"), requestedPreviews, batch.size,
             )
+            if (currentAccountUserId != null) {
+                acknowledged += matchingRetractionIds(
+                    root.optJSONArray("acknowledgedNotificationIds"), requested, batch.size,
+                ).orEmpty()
+            }
             if (previewIds != null) {
                 deleted += deletedBatch
                 previews += previewIds
@@ -123,7 +130,9 @@ internal class MunitterNotificationRepository(
             deleted += matchingRetractionIds(legacy.optJSONArray("retractedNotificationIds"), ambiguous, legacyBatch.size)
                 ?: break
         }
-        return if (isCurrentSession(session)) NotificationDmRetractions(deleted, previews - deleted) else none
+        return if (isCurrentSession(session)) {
+            NotificationDmRetractions(deleted, previews - deleted, acknowledged - deleted)
+        } else none
     }
 
     private fun requestDmRetractionBatch(

@@ -60,6 +60,31 @@ class NotificationStateCoordinatorTest {
     }
 
     @Test
+    fun `refresh removes only still delivered acknowledged dm and fences replay`() {
+        val fixture = Fixture()
+        val read = "dm:19:7"
+        val replaced = "dm:20:7"
+        val missing = "dm:21:7"
+        val otherAccount = "dm:19:8"
+        for (id in listOf(read, replaced, missing, otherAccount, "user:42")) fixture.push(id, 5)
+        val original = DeliveredDmNotification("native-key", 10, false)
+        val observed = mapOf(read to original, replaced to original, missing to original)
+        val current = mapOf(read to original, replaced to original.copy(postedAt = 11), otherAccount to original)
+        val acknowledged = stillDeliveredDmAcknowledgments(observed.keys + otherAccount, observed, current)
+
+        val result = fixture.coordinator.applyRefresh(
+            fixture.coordinator.beginSync(), emptyList(), 4, fixture::publish,
+            NotificationDmRetractions(acknowledgedIds = acknowledged),
+        )!!
+
+        assertEquals(setOf(read), result.canceledIds)
+        assertEquals(setOf(replaced, missing, otherAccount, "user-42"), fixture.nativeIds)
+        assertEquals(4, fixture.badge)
+        assertEquals(setOf(read), fixture.state.readSources)
+        assertNull(fixture.push(read))
+    }
+
+    @Test
     fun `a later replacement of the same dm invalidates the retraction response`() {
         val fixture = Fixture()
         val dmId = "dm:19:7"

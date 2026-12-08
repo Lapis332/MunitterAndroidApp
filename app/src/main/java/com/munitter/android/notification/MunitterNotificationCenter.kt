@@ -20,6 +20,8 @@ import com.munitter.android.BuildConfig
 import com.munitter.android.MainActivity
 import org.json.JSONArray
 
+internal data class DeliveredDmNotification(val key: String, val postedAt: Long, val isTextPreview: Boolean)
+
 class MunitterNotificationCenter(context: Context) {
     private val appContext = context.applicationContext
     private val notificationManager = NotificationManagerCompat.from(appContext)
@@ -74,9 +76,13 @@ class MunitterNotificationCenter(context: Context) {
             .setNumber(1)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         applyActorPresentation(builder, notification, actorAvatar)
-        if (notification.dmTextPreview && notification.mediaPreviewAllowed && !notification.sensitiveMedia &&
-            NotificationTapPolicy.dmIdentity(notification.id) != null) {
-            builder.addExtras(Bundle().apply { putString(DM_TEXT_PREVIEW_ID, notification.id) })
+        if (NotificationTapPolicy.dmIdentity(notification.id) != null) {
+            builder.addExtras(Bundle().apply {
+                putString(DELIVERED_DM_ID, notification.id)
+                if (notification.dmTextPreview && notification.mediaPreviewAllowed && !notification.sensitiveMedia) {
+                    putString(DM_TEXT_PREVIEW_ID, notification.id)
+                }
+            })
         }
         if (!alert) builder.setSilent(true)
         notificationManager.notify(NotificationId.from(notification.id), builder.build())
@@ -177,19 +183,22 @@ class MunitterNotificationCenter(context: Context) {
         const val EXTRA_NOTIFICATION_ID = "munitter.notification.id"
         const val EXTRA_NOTIFICATION_TAP_PROOF = "munitter.notification.tap-proof"
         private const val GROUP_KEY = "munitter.notification.group"
+        private const val DELIVERED_DM_ID = "munitter.notification.delivered_dm_id"
         private const val DM_TEXT_PREVIEW_ID = "munitter.notification.dm_text_preview_id"
 
-        // The posted card carries the exact ID independently of process life.
-        // Dismissed, disabled and old unmarked notifications offer no preview evidence.
-        internal fun deliveredDmTextPreviewIds(context: Context): Set<String> {
-            val manager = context.getSystemService(NotificationManager::class.java) ?: return emptySet()
-            val delivered = runCatching { manager.activeNotifications }.getOrNull() ?: return emptySet()
-            return delivered.mapNotNullTo(mutableSetOf()) { entry ->
-                val id = entry.notification.extras?.getString(DM_TEXT_PREVIEW_ID)
-                id?.takeIf {
-                    NotificationTapPolicy.dmIdentity(it) != null && NotificationId.from(it) == entry.id
+        internal fun deliveredDmNotifications(context: Context): Map<String, DeliveredDmNotification> {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return emptyMap()
+            val delivered = runCatching { manager.activeNotifications }.getOrNull() ?: return emptyMap()
+            return delivered.mapNotNull { entry ->
+                val extras = entry.notification.extras
+                val previewId = extras?.getString(DM_TEXT_PREVIEW_ID)
+                // Older previews already carry exact IDs; do not infer an ID from a native hash.
+                val id = extras?.getString(DELIVERED_DM_ID) ?: previewId ?: return@mapNotNull null
+                if (NotificationTapPolicy.dmIdentity(id) == null || NotificationId.from(id) != entry.id) {
+                    return@mapNotNull null
                 }
-            }
+                id to DeliveredDmNotification(entry.key, entry.postTime, previewId == id)
+            }.toMap()
         }
         private const val SUMMARY_ID = 0x4D554E
         private const val PREFERENCES = "munitter_notifications"

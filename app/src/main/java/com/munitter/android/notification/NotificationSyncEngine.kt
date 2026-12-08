@@ -81,17 +81,23 @@ class NotificationSyncEngine(context: Context) {
         currentCoroutineContext().ensureActive()
         if (!repository.isCurrentSession(session)) return@withContext superseded()
         val authoritativeUnreadCount = deviceUnread.value
+        val deliveredDm = if (authoritativeUnreadCount == 0) emptyMap()
+            else MunitterNotificationCenter.deliveredDmNotifications(appContext)
         val retracted = if (authoritativeUnreadCount == 0) NotificationDmRetractions() else {
-            val previewIds = MunitterNotificationCenter.deliveredDmTextPreviewIds(appContext)
+            val previewIds = deliveredDm.filterValues { it.isTextPreview }.keys
             val activeDmIds = coordinator.activeDmIds(ticket) ?: return@withContext superseded()
-            repository.fetchDmRetractions(activeDmIds + previewIds, previewIds, deviceUnread.currentAccountUserId, session)
+            repository.fetchDmRetractions(
+                activeDmIds + deliveredDm.keys, previewIds, deviceUnread.currentAccountUserId, session,
+            )
         }
         currentCoroutineContext().ensureActive()
-        val deliveredPreviews = if (retracted.previewIds.isEmpty()) emptySet()
-            else MunitterNotificationCenter.deliveredDmTextPreviewIds(appContext)
+        val deliveredNow = if (retracted.previewIds.isEmpty() && retracted.acknowledgedIds.isEmpty()) emptyMap()
+            else MunitterNotificationCenter.deliveredDmNotifications(appContext)
         if (!repository.isCurrentSession(session)) return@withContext superseded()
         val mutation = coordinator.applyRefresh(
-            ticket, items, authoritativeUnreadCount, renderer::publish, retracted, deliveredPreviews,
+            ticket, items, authoritativeUnreadCount, renderer::publish,
+            retracted.copy(acknowledgedIds = stillDeliveredDmAcknowledgments(retracted.acknowledgedIds, deliveredDm, deliveredNow)),
+            deliveredNow.filterValues { it.isTextPreview }.keys,
         )
             ?: return@withContext superseded()
         renderer.updateAvatars(mutation)
@@ -119,4 +125,12 @@ class NotificationSyncEngine(context: Context) {
 
     private fun superseded(): NotificationSyncOutcome =
         NotificationSyncOutcome.Retryable(IOException("Notification state changed during refresh"))
+}
+
+internal fun stillDeliveredDmAcknowledgments(
+    acknowledgedIds: Set<String>,
+    deliveredBefore: Map<String, DeliveredDmNotification>,
+    deliveredNow: Map<String, DeliveredDmNotification>,
+): Set<String> = acknowledgedIds.filterTo(mutableSetOf()) { id ->
+    deliveredBefore[id]?.let { it == deliveredNow[id] } == true
 }
