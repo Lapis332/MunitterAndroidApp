@@ -20,6 +20,271 @@ class NotificationReadRepositoryTest {
         override fun getInputStream() = ByteArrayInputStream(response)
         override fun getOutputStream() = written
         override fun getHeaderFields(): Map<String, List<String>> = mapOf("Set-Cookie" to cookies)
+
+        fun formFields(): Map<String, List<String>> = written.toString(Charsets.UTF_8.name())
+            .split('&').filter(String::isNotEmpty)
+            .groupBy({ it.substringBefore('=') }, { it.substringAfter('=') })
+    }
+
+    @Test
+    fun `dm retraction posts active current-account IDs and only their displayed previews with csrf`() {
+        val cookie = "Session=fixture-account-a"
+        val opened = mutableListOf<Stub>()
+        val repository = MunitterNotificationRepository({ cookie }) { url ->
+            val stub = if (opened.isEmpty()) Stub(url, 200, """{"requestToken":"fixture-csrf"}""",
+                listOf("__Host-Munitter.Antiforgery=fixture-cookie; Secure", "Session=wrong-account; Secure"))
+            else Stub(url, 200, """{"accountUserId":"7","retractedNotificationIds":["dm:19:7","dm:19:8"],"retractedPreviewNotificationIds":[]}""")
+            opened += stub
+            stub
+        }
+        val active = setOf("dm:19:7", "dm:20:7", "dm:19:8", "dm:23:8", "dm:0:7", "user-42")
+        val previews = setOf("dm:19:7", "dm:20:8", "dm:23:8", "dm:24:7")
+
+        val retracted = repository.fetchDmRetractions(active, previews, 7L, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(deletedIds = setOf("dm:19:7")), retracted)
+        assertEquals(2, opened.size)
+        assertEquals("/api/security/antiforgery", opened.first().url.path)
+        val post = opened[1]
+        assertEquals("/Notifications", post.url.path)
+        assertEquals("handler=NativeDmRetractions", post.url.query)
+        assertEquals("POST", post.requestMethod)
+        assertEquals("application/x-www-form-urlencoded", post.getRequestProperty("Content-Type"))
+        assertEquals("fixture-csrf", post.getRequestProperty("X-CSRF-TOKEN"))
+        assertEquals("Session=fixture-account-a; __Host-Munitter.Antiforgery=fixture-cookie", post.getRequestProperty("Cookie"))
+        val fields = post.formFields()
+        assertEquals(setOf("messageIds", "previewMessageIds"), fields.keys)
+        assertEquals(setOf("19", "20"), fields.getValue("messageIds").toSet())
+        assertEquals(listOf("19"), fields.getValue("previewMessageIds"))
+        assertFalse(post.instanceFollowRedirects)
+        assertEquals(cookie, repository.captureSession().cookie)
+    }
+
+    @Test
+    fun `unknown account retains legacy retractions without preview fields or read acknowledgments`() {
+        val opened = mutableListOf<Stub>()
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            val stub = if (opened.isEmpty()) Stub(url, 200, """{"requestToken":"fixture-csrf"}""")
+            else Stub(url, 200, """{"accountUserId":"8","retractedNotificationIds":["dm:19:7","dm:42:8"],
+                "acknowledgedNotificationIds":["dm:19:8"]}""")
+            opened += stub
+            stub
+        }
+        val active = setOf("dm:19:7", "dm:19:8", "dm:42:8")
+
+        val retracted = repository.fetchDmRetractions(active, setOf("dm:19:7"), null, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(deletedIds = setOf("dm:42:8")), retracted)
+        assertEquals(2, opened.size)
+        val fields = opened[1].formFields()
+        assertEquals(setOf("messageIds"), fields.keys)
+        assertEquals(2, fields.getValue("messageIds").size)
+        assertEquals(setOf("19", "42"), fields.getValue("messageIds").toSet())
+    }
+
+    @Test
+    fun `dm retraction batches requests within the bounds and ignores results from another batch`() {
+        val opened = mutableListOf<Stub>()
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            val body = when (opened.size) {
+                0 -> """{"requestToken":"fixture-csrf"}"""
+                1 -> """{"accountUserId":"7","retractedNotificationIds":["dm:64:7","dm:65:7"],
+                    "retractedPreviewNotificationIds":["dm:1:7","dm:65:7"]}"""
+                else -> """{"accountUserId":"7","retractedNotificationIds":["dm:66:7"],
+                    "retractedPreviewNotificationIds":["dm:65:7","dm:2:7"]}"""
+            }
+            Stub(url, 200, body).also { opened += it }
+        }
+        val active = (1..66).map { "dm:$it:7" }.toSet()
+        val previews = setOf("dm:1:7", "dm:2:7", "dm:64:7", "dm:65:7", "dm:999:7")
+
+        val retracted = repository.fetchDmRetractions(active, previews, 7L, repository.captureSession())
+
+        assertEquals(
+            NotificationDmRetractions(
+                deletedIds = setOf("dm:64:7", "dm:66:7"),
+                previewIds = setOf("dm:1:7", "dm:65:7"),
+            ),
+            retracted,
+        )
+        assertEquals(3, opened.size)
+        val first = opened[1].formFields()
+        val second = opened[2].formFields()
+        assertEquals(64, first.getValue("messageIds").size)
+        assertEquals((1..64).map { it.toString() }.toSet(), first.getValue("messageIds").toSet())
+        assertEquals(setOf("1", "2", "64"), first.getValue("previewMessageIds").toSet())
+        assertEquals(setOf("65", "66"), second.getValue("messageIds").toSet())
+        assertEquals(listOf("65"), second.getValue("previewMessageIds"))
+    }
+
+    @Test
+    fun `read acknowledgments retain only requested canonical IDs for the same account`() {
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            val body = if (url.path == "/api/security/antiforgery") """{"requestToken":"fixture-csrf"}""" else """
+                {"accountUserId":"7","retractedNotificationIds":["dm:21:7"],
+                 "retractedPreviewNotificationIds":["dm:22:7"],
+                 "acknowledgedNotificationIds":["dm:19:7","dm:019:7","dm:19:8","dm:111:7","dm:21:7"]}
+            """.trimIndent()
+            Stub(url, 200, body)
+        }
+        val active = (19..24).map { "dm:$it:7" }.toSet() + "dm:19:8"
+
+        val retractions = repository.fetchDmRetractions(active, setOf("dm:22:7"), 7L, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(
+            deletedIds = setOf("dm:21:7"),
+            previewIds = setOf("dm:22:7"),
+            acknowledgedIds = setOf("dm:19:7"),
+        ), retractions)
+    }
+
+    @Test
+    fun `optional acknowledgment field that is absent malformed or oversized preserves other reasons`() {
+        for (field in listOf("", ""","acknowledgedNotificationIds":"dm:19:7"""",
+            ""","acknowledgedNotificationIds":["dm:19:7","dm:20:7","dm:21:7"]""")) {
+            val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+                val body = if (url.path == "/api/security/antiforgery") """{"requestToken":"fixture-csrf"}"""
+                    else """{"accountUserId":"7","retractedNotificationIds":["dm:20:7"],"retractedPreviewNotificationIds":[]$field}"""
+                Stub(url, 200, body)
+            }
+
+            val retractions = repository.fetchDmRetractions(
+                setOf("dm:19:7", "dm:20:7"), emptySet(), 7L, repository.captureSession(),
+            )
+
+            assertEquals(NotificationDmRetractions(deletedIds = setOf("dm:20:7")), retractions)
+        }
+    }
+
+    @Test
+    fun `dm retraction requires a canonical declaration of the selected response account`() {
+        for (body in listOf(
+            """{"accountUserId":"8","retractedNotificationIds":["dm:19:7"]}""",
+            """{"accountUserId":7,"retractedNotificationIds":["dm:19:7"]}""",
+            """{"accountUserId":"07","retractedNotificationIds":["dm:19:7"]}""",
+            """{"retractedNotificationIds":["dm:19:7"]}""",
+        )) {
+            var opened = 0
+            val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+                opened += 1
+                Stub(url, 200, if (opened == 1) """{"requestToken":"fixture-csrf"}""" else body)
+            }
+
+            val retracted = repository.fetchDmRetractions(setOf("dm:19:7"), emptySet(), 7L, repository.captureSession())
+
+            assertEquals(NotificationDmRetractions(), retracted)
+            assertEquals(2, opened)
+        }
+    }
+
+    @Test
+    fun `dm retraction discards earlier batch results when the session switches during a later response`() {
+        var cookie = "Session=fixture-account-a"
+        var opened = 0
+        val repository = MunitterNotificationRepository({ cookie }) { url ->
+            opened += 1
+            when (opened) {
+                1 -> Stub(url, 200, """{"requestToken":"fixture-csrf"}""")
+                2 -> Stub(url, 200, """{"accountUserId":"7","retractedNotificationIds":["dm:2:7"],
+                    "retractedPreviewNotificationIds":["dm:1:7"],"acknowledgedNotificationIds":["dm:3:7"]}""")
+                else -> Stub(url, 200, """{"accountUserId":"7","retractedNotificationIds":["dm:65:7"],
+                    "retractedPreviewNotificationIds":[]}""",
+                    onResponse = { cookie = "Session=fixture-account-b" })
+            }
+        }
+        val active = (1..65).map { "dm:$it:7" }.toSet()
+
+        val retracted = repository.fetchDmRetractions(active, setOf("dm:1:7"), 7L, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(), retracted)
+        assertEquals(3, opened)
+    }
+
+    @Test
+    fun `preview reasons require exact displayed current-account IDs and terminal reasons win`() {
+        var opened = 0
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            opened += 1
+            val body = if (opened == 1) """{"requestToken":"fixture-csrf"}""" else """
+                {"accountUserId":"7","retractedNotificationIds":["dm:21:7","dm:111:7","dm:19:8"],
+                 "retractedPreviewNotificationIds":["dm:19:7","dm:20:7","dm:21:7","dm:19:8","dm:019:7","dm:111:7",null]}
+            """.trimIndent()
+            Stub(url, 200, body)
+        }
+        val active = (19..30).map { "dm:$it:7" }.toSet() + "dm:19:8"
+        val previews = setOf("dm:19:7", "dm:21:7", "dm:19:8", "dm:111:7")
+
+        val retracted = repository.fetchDmRetractions(active, previews, 7L, repository.captureSession())
+
+        assertEquals(
+            NotificationDmRetractions(deletedIds = setOf("dm:21:7"), previewIds = setOf("dm:19:7")),
+            retracted,
+        )
+        assertEquals(2, opened)
+    }
+
+    @Test
+    fun `malformed preview reason field cannot remove a delivered preview`() {
+        var opened = 0
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            opened += 1
+            val body = if (opened == 1) """{"requestToken":"fixture-csrf"}""" else
+                """{"accountUserId":"7","retractedNotificationIds":[],"retractedPreviewNotificationIds":"dm:19:7"}"""
+            Stub(url, 200, body)
+        }
+        val id = setOf("dm:19:7")
+
+        val retracted = repository.fetchDmRetractions(id, id, 7L, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(), retracted)
+    }
+
+    @Test
+    fun `old combined response rechecks marked hits for definitive removal without preview fields`() {
+        val opened = mutableListOf<Stub>()
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            val body = when (opened.size) {
+                0 -> """{"requestToken":"fixture-csrf"}"""
+                1 -> """{"accountUserId":"7","retractedNotificationIds":["dm:19:7","dm:20:7","dm:21:7"]}"""
+                else -> """{"accountUserId":"7","retractedNotificationIds":["dm:19:7","dm:22:7"]}"""
+            }
+            Stub(url, 200, body).also { opened += it }
+        }
+        val active = setOf("dm:19:7", "dm:20:7", "dm:21:7", "dm:22:7")
+        val previews = setOf("dm:19:7", "dm:20:7", "dm:22:7")
+
+        val retracted = repository.fetchDmRetractions(active, previews, 7L, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(deletedIds = setOf("dm:19:7", "dm:21:7")), retracted)
+        assertEquals(3, opened.size)
+        val original = opened[1]
+        val recheck = opened[2]
+        assertEquals(setOf("19", "20", "22"), original.formFields().getValue("previewMessageIds").toSet())
+        assertEquals(setOf("messageIds"), recheck.formFields().keys)
+        assertEquals(setOf("19", "20"), recheck.formFields().getValue("messageIds").toSet())
+        assertEquals(original.getRequestProperty("Cookie"), recheck.getRequestProperty("Cookie"))
+        assertEquals(original.getRequestProperty("X-CSRF-TOKEN"), recheck.getRequestProperty("X-CSRF-TOKEN"))
+    }
+
+    @Test
+    fun `old combined response recheck discards all results if the account session switches`() {
+        var cookie = "Session=fixture-account-a"
+        var opened = 0
+        val repository = MunitterNotificationRepository({ cookie }) { url ->
+            opened += 1
+            when (opened) {
+                1 -> Stub(url, 200, """{"requestToken":"fixture-csrf"}""")
+                2 -> Stub(url, 200, """{"accountUserId":"7","retractedNotificationIds":["dm:19:7","dm:20:7"]}""")
+                else -> Stub(url, 200, """{"accountUserId":"7","retractedNotificationIds":["dm:19:7"]}""",
+                    onResponse = { cookie = "Session=fixture-account-b" })
+            }
+        }
+        val active = setOf("dm:19:7", "dm:20:7")
+
+        val retracted = repository.fetchDmRetractions(active, setOf("dm:19:7"), 7L, repository.captureSession())
+
+        assertEquals(NotificationDmRetractions(), retracted)
+        assertEquals(3, opened)
     }
 
     @Test
@@ -251,5 +516,14 @@ class NotificationReadRepositoryTest {
         val result = repository.fetchDeviceUnreadCount(repository.captureSession()) as NotificationCountResult.Count
         assertEquals("/api/realtime/ui-state", path)
         assertEquals(4, result.value)
+        assertNull(result.currentAccountUserId)
+    }
+
+    @Test
+    fun `device ui state identifies the current account separately from the linked badge count`() {
+        val repository = MunitterNotificationRepository({ "Session=fixture-account" }) { url ->
+            Stub(url, 200, """{"deviceTotalUnreadCount":4,"currentAccountUserId":7}""")
+        }
+        assertEquals(NotificationCountResult.Count(4, 7), repository.fetchDeviceUnreadCount(repository.captureSession()))
     }
 }

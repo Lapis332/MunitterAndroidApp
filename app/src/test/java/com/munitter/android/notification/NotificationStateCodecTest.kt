@@ -9,6 +9,7 @@ class NotificationStateCodecTest {
         val state = NotificationStateCodec.decode(null, """["user:0","user:1","user-1","dm:19:7"]""")
         assertEquals(setOf("user:0", "user:1", "user-1", "dm:19:7"), state.sourcesById.keys)
         assertEquals(setOf("user-1"), state.sourcesById["user:1"])
+        assertEquals(emptySet<String>(), state.retractedPreviewIds)
     }
 
     @Test
@@ -17,6 +18,7 @@ class NotificationStateCodecTest {
             mapOf("muni-day" to setOf("user-1", "user-2"), "dm:19:7" to setOf("dm:19:7")),
             5,
             setOf("user-3", "group-4"),
+            retractedPreviewIds = setOf("dm:21:7"),
         )
         assertEquals(state, NotificationStateCodec.decode(NotificationStateCodec.encode(state), null))
     }
