@@ -29,3 +29,7 @@ Keep required SHA-256 (or another required algorithm) for Git/GitHub internals, 
 - Work on an independent branch and follow the repository's established checks. Policy changes do not authorize installation, device mutation, Development disruption, Production deployment, disabling security gates, or weakening branch protection.
 
 See [the repository inventory and migration plan](docs/HASH_STANDARD.md) for current exceptions and pending work.
+
+## VM-CI-1213
+
+Use the existing Development VM for routine Web and Android checks, heavy builds and Docker. Keep the physical host available for daily use, games and VM management. Do not install runners or services there. Keep iOS on GitHub-hosted macOS. Preserve independent formal checks, evidence, approval and private Production boundaries. Before dispatch, follow [validation operations](VALIDATION.md).
