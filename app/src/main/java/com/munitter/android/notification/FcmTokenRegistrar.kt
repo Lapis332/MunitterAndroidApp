@@ -83,14 +83,7 @@ class FcmTokenRegistrar(context: Context) {
                 // Opening the connection may block while an SDK refresh arrives.
                 if (!store.isCurrent(snapshot)) return -1
                 OutputStreamWriter(output, Charsets.UTF_8).use { writer ->
-                    writer.write(
-                        JSONObject()
-                            .put("token", snapshot.token)
-                            .put("platform", "Android")
-                            .put("environment", serverEnvironment)
-                            .put("applicationId", appContext.packageName)
-                            .toString(),
-                    )
+                    writer.write(fcmRegistrationPayload(snapshot.token, serverEnvironment, appContext.packageName))
                 }
             }
             connection.responseCode
@@ -143,3 +136,12 @@ class FcmTokenRegistrar(context: Context) {
         const val TAG = "MunitterFCM"
     }
 }
+
+internal fun fcmRegistrationPayload(token: String, environment: String, applicationId: String): String =
+    JSONObject()
+        .put("token", token)
+        .put("platform", "Android")
+        .put("environment", environment)
+        .put("applicationId", applicationId)
+        .put("supportsDmTextPreview", true)
+        .toString()

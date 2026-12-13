@@ -145,4 +145,57 @@ class FcmPayloadParserTest {
         assertEquals(false, parsed?.mediaPreviewAllowed)
         assertEquals("センシティブなメディアを受信しました", parsed?.body)
     }
+
+    @Test
+    fun recordsExplicitPreviewForOrdinaryTextDmBody() {
+        val textDm = ordinaryTextDm + ("dm_text_preview" to "true")
+        val parsed = requireNotNull(FcmPayloadParser.parse(textDm))
+
+        assertTrue(parsed.dmTextPreview)
+        assertEquals("ordinary text body", parsed.body)
+        assertTrue(requireNotNull(FcmPayloadParser.parse(textDm + ("notification_type" to "dm"))).dmTextPreview)
+    }
+
+    @Test
+    fun absentNonLiteralOrFallbackBodyDoesNotRecordPreview() {
+        assertFalse(requireNotNull(FcmPayloadParser.parse(ordinaryTextDm)).dmTextPreview)
+        val wrongKey = ordinaryTextDm + ("dmTextPreview" to "true")
+        assertFalse(requireNotNull(FcmPayloadParser.parse(wrongKey)).dmTextPreview)
+        for (marker in listOf("false", "TRUE", "1", "yes", " true ")) {
+            val data = ordinaryTextDm + ("dm_text_preview" to marker)
+            assertFalse(marker, requireNotNull(FcmPayloadParser.parse(data)).dmTextPreview)
+        }
+        val fallback = (ordinaryTextDm - "body") + mapOf(
+            "dm_text_preview" to "true", "message" to "legacy fallback",
+        )
+        val parsed = requireNotNull(FcmPayloadParser.parse(fallback))
+        assertFalse(parsed.dmTextPreview)
+        assertEquals("legacy fallback", parsed.body)
+    }
+
+    @Test
+    fun previewRequiresUnprotectedTextKindAndCanonicalDmIdentity() {
+        val textDm = ordinaryTextDm + ("dm_text_preview" to "true")
+        val disallowedOverrides = mapOf(
+            "sensitive" to ("sensitive_media" to "true"),
+            "malformed protection" to ("sensitive_media" to "unknown"),
+            "preview denied" to ("media_preview_allowed" to "false"),
+            "image" to ("notification_type" to "ImageMessage"),
+            "non-DM kind" to ("notification_type" to "Like"),
+            "non-DM identity" to ("notification_id" to "user:19"),
+            "legacy identity" to ("notification_id" to "dm:19"),
+            "non-canonical identity" to ("notification_id" to "dm:019:7"),
+        )
+        for ((reason, substitution) in disallowedOverrides) {
+            val parsed = requireNotNull(FcmPayloadParser.parse(textDm + substitution))
+            assertFalse(reason, parsed.dmTextPreview)
+        }
+        assertNull(FcmPayloadParser.parse(textDm + ("type" to "badge_sync")))
+    }
+
+    private val ordinaryTextDm = mapOf(
+        "notification_id" to "dm:19:7",
+        "notification_type" to "NewMessage",
+        "body" to "ordinary text body",
+    )
 }

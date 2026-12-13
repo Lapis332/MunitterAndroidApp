@@ -15,6 +15,7 @@ data class MunitterPushMessage(
     val actorAvatarVersion: String = "",
     val sensitiveMedia: Boolean = false,
     val mediaPreviewAllowed: Boolean = true,
+    val dmTextPreview: Boolean = false,
 )
 
 object FcmPayloadParser {
@@ -43,11 +44,15 @@ object FcmPayloadParser {
         )
         val mediaPreviewAllowed = !sensitiveMedia
         val receivedTitle = data["title"]?.trim().orEmpty().ifBlank { "Munitter通知" }
-        val receivedBody = data["body"]?.trim().orEmpty()
+        val wireBody = data["body"]?.trim().orEmpty()
+        val receivedBody = wireBody
             .ifBlank { data["message"]?.trim().orEmpty() }
             .ifBlank { "新しい通知があります" }
         val title = SensitiveNotificationPolicy.safeTitle(type, receivedTitle, sensitiveMedia)
         val body = SensitiveNotificationPolicy.safeBody(type, receivedBody, sensitiveMedia)
+        val dmTextPreview = data["dm_text_preview"] == "true" && mediaPreviewAllowed &&
+            (type == "NewMessage" || type == "dm") && wireBody.isNotEmpty() &&
+            NotificationTapPolicy.dmIdentity(notificationId) != null
         val targetUrl = data["target_url"]?.trim().orEmpty()
             .ifBlank { data["targetUrl"]?.trim().orEmpty() }
             .let { url -> if (url.startsWith("/")) url else "/notifications" }
@@ -89,6 +94,7 @@ object FcmPayloadParser {
             actorAvatarVersion = actorAvatarVersion,
             sensitiveMedia = sensitiveMedia,
             mediaPreviewAllowed = mediaPreviewAllowed,
+            dmTextPreview = dmTextPreview,
         )
     }
 

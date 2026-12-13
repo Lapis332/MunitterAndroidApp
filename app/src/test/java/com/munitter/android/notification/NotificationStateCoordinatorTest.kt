@@ -23,6 +23,8 @@ class NotificationStateCoordinatorTest {
             alerts += mutation.alertIds.size
         }
         fun push(id: String, count: Int? = 1) = coordinator.applyPush(row(id), count, ::publish)
+        fun pushPreview(id: String, count: Int = 1) =
+            coordinator.applyPush(row(id).copy(dmTextPreview = true), count, ::publish)
         fun refresh(vararg items: MunitterNotification, count: Int? = 1) =
             coordinator.applyRefresh(coordinator.beginSync(), items.toList(), count, ::publish)
     }
@@ -40,6 +42,122 @@ class NotificationStateCoordinatorTest {
         assertEquals(setOf("dm:20:7", "user-42"), fixture.nativeIds)
         assertEquals(2, fixture.badge)
         assertTrue("dm:19:7" in fixture.state.readSources)
+    }
+
+    @Test
+    fun `reconciliation removes only the exact retracted dm and suppresses delayed delivery`() {
+        val fixture = Fixture()
+        fixture.push("dm:19:7", 4)
+        fixture.push("dm:19:8", 4)
+        fixture.push("dm:20:7", 4)
+        fixture.push("user:42", 4)
+
+        assertNotNull(fixture.coordinator.applyRefresh(fixture.coordinator.beginSync(), emptyList(), 3,
+            fixture::publish, retractions = NotificationDmRetractions(deletedIds = setOf("dm:19:7", "user-42"))))
+        assertEquals(setOf("dm:19:8", "dm:20:7", "user-42"), fixture.nativeIds)
+        assertEquals(3, fixture.badge)
+        assertNull(fixture.push("dm:19:7", 3))
+    }
+
+    @Test
+    fun `refresh removes only still delivered acknowledged dm and fences replay`() {
+        val fixture = Fixture()
+        val read = "dm:19:7"
+        val replaced = "dm:20:7"
+        val missing = "dm:21:7"
+        val otherAccount = "dm:19:8"
+        for (id in listOf(read, replaced, missing, otherAccount, "user:42")) fixture.push(id, 5)
+        val original = DeliveredDmNotification("native-key", 10, false)
+        val observed = mapOf(read to original, replaced to original, missing to original)
+        val current = mapOf(read to original, replaced to original.copy(postedAt = 11), otherAccount to original)
+        val acknowledged = stillDeliveredDmAcknowledgments(observed.keys + otherAccount, observed, current)
+
+        val result = fixture.coordinator.applyRefresh(
+            fixture.coordinator.beginSync(), emptyList(), 4, fixture::publish,
+            NotificationDmRetractions(acknowledgedIds = acknowledged),
+        )!!
+
+        assertEquals(setOf(read), result.canceledIds)
+        assertEquals(setOf(replaced, missing, otherAccount, "user-42"), fixture.nativeIds)
+        assertEquals(4, fixture.badge)
+        assertEquals(setOf(read), fixture.state.readSources)
+        assertNull(fixture.push(read))
+    }
+
+    @Test
+    fun `a later replacement of the same dm invalidates the retraction response`() {
+        val fixture = Fixture()
+        val dmId = "dm:19:7"
+        fixture.pushPreview(dmId, 2)
+        fixture.push("user:42", 2)
+        val ticket = fixture.coordinator.beginSync()
+        assertEquals(setOf(dmId), fixture.coordinator.activeDmIds(ticket))
+
+        fixture.push(dmId, 2)
+
+        assertNull(fixture.coordinator.activeDmIds(ticket))
+        assertNull(fixture.coordinator.applyRefresh(ticket, emptyList(), 2,
+            fixture::publish, retractions = NotificationDmRetractions(previewIds = setOf(dmId))))
+        assertEquals(setOf(dmId, "user-42"), fixture.nativeIds)
+        assertEquals(2, fixture.badge)
+    }
+
+    @Test
+    fun `preview retraction keeps a current generic card and allows a later generic for the same dm`() {
+        val fixture = Fixture()
+        val previewId = "dm:19:7"
+        val genericId = "dm:20:7"
+        val deletedId = "dm:21:7"
+        fixture.pushPreview(previewId, 4)
+        fixture.push(genericId, 4)
+        fixture.push(deletedId, 4)
+        fixture.pushPreview("dm:19:8", 4)
+
+        val result = fixture.coordinator.applyRefresh(fixture.coordinator.beginSync(), emptyList(), 3,
+            fixture::publish, NotificationDmRetractions(setOf(deletedId), setOf(previewId, genericId)),
+            deliveredPreviewIds = setOf(previewId, "dm:19:8"))!!
+
+        assertEquals(setOf(previewId, deletedId), result.canceledIds)
+        assertEquals(setOf(genericId, "dm:19:8"), fixture.nativeIds)
+        assertEquals(setOf(deletedId), fixture.state.readSources)
+        assertEquals(3, fixture.badge)
+        assertNull(fixture.pushPreview(previewId, 3))
+        assertNotNull(fixture.push(previewId, 3))
+        assertNull(fixture.pushPreview(previewId, 3))
+        assertNull(fixture.push(deletedId, 3))
+    }
+
+    @Test
+    fun `a visible marked preview can be canceled even after losing its persisted active record`() {
+        val fixture = Fixture()
+        val id = "dm:19:7"
+        fixture.nativeIds += id
+        val result = fixture.coordinator.applyRefresh(fixture.coordinator.beginSync(), emptyList(), 1,
+            fixture::publish, NotificationDmRetractions(previewIds = setOf(id)), deliveredPreviewIds = setOf(id))!!
+        assertEquals(setOf(id), result.canceledIds)
+        assertTrue(fixture.nativeIds.isEmpty())
+        assertNull(fixture.pushPreview(id))
+        assertNotNull(fixture.push(id))
+    }
+
+    @Test
+    fun `confirmed deletion removes a delivered dm after losing its persisted active record`() {
+        val fixture = Fixture()
+        val deletedId = "dm:19:7"
+        val remainingIds = setOf("dm:20:7", "dm:19:8", "user-42")
+        fixture.nativeIds += remainingIds + deletedId
+
+        val result = fixture.coordinator.applyRefresh(
+            fixture.coordinator.beginSync(), emptyList(), 3, fixture::publish,
+            NotificationDmRetractions(deletedIds = setOf(deletedId, "user-42")),
+        )!!
+
+        assertEquals(setOf(deletedId), result.canceledIds)
+        assertEquals(remainingIds, fixture.nativeIds)
+        assertEquals(setOf(deletedId), fixture.state.readSources)
+        assertEquals(3, fixture.badge)
+        assertNull(fixture.pushPreview(deletedId, 3))
+        assertNull(fixture.push(deletedId, 3))
     }
 
     @Test

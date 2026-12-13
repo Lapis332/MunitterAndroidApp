@@ -51,6 +51,7 @@ class MunitterFirebaseMessagingService : FirebaseMessagingService() {
             actorAvatarVersion = payload.actorAvatarVersion,
             sensitiveMedia = payload.sensitiveMedia,
             mediaPreviewAllowed = payload.mediaPreviewAllowed,
+            dmTextPreview = payload.dmTextPreview,
         )
         val mutation = coordinator.applyPush(
             notification,

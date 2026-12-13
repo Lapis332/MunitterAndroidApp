@@ -67,7 +67,7 @@ class NotificationSyncEngine(context: Context) {
         if (!repository.isCurrentSession(session)) return@withContext superseded()
         // The notifications page total belongs to the selected account. Native
         // launcher state must use the existing linked-device aggregate instead.
-        val authoritativeUnreadCount = when (val count = repository.fetchDeviceUnreadCount(session)) {
+        val deviceUnread = when (val count = repository.fetchDeviceUnreadCount(session)) {
             NotificationCountResult.Unauthorized -> {
                 if (!repository.isCurrentSession(session)) return@withContext superseded()
                 if (!coordinator.clear(ticket, renderer::publish)) return@withContext superseded()
@@ -76,11 +76,29 @@ class NotificationSyncEngine(context: Context) {
             NotificationCountResult.RetryableFailure -> return@withContext NotificationSyncOutcome.Retryable(
                 IOException("Device unread reconciliation deferred"),
             )
-            is NotificationCountResult.Count -> count.value
+            is NotificationCountResult.Count -> count
         }
         currentCoroutineContext().ensureActive()
         if (!repository.isCurrentSession(session)) return@withContext superseded()
-        val mutation = coordinator.applyRefresh(ticket, items, authoritativeUnreadCount, renderer::publish)
+        val authoritativeUnreadCount = deviceUnread.value
+        val deliveredDm = if (authoritativeUnreadCount == 0) emptyMap()
+            else MunitterNotificationCenter.deliveredDmNotifications(appContext)
+        val retracted = if (authoritativeUnreadCount == 0) NotificationDmRetractions() else {
+            val previewIds = deliveredDm.filterValues { it.isTextPreview }.keys
+            val activeDmIds = coordinator.activeDmIds(ticket) ?: return@withContext superseded()
+            repository.fetchDmRetractions(
+                activeDmIds + deliveredDm.keys, previewIds, deviceUnread.currentAccountUserId, session,
+            )
+        }
+        currentCoroutineContext().ensureActive()
+        val deliveredNow = if (retracted.previewIds.isEmpty() && retracted.acknowledgedIds.isEmpty()) emptyMap()
+            else MunitterNotificationCenter.deliveredDmNotifications(appContext)
+        if (!repository.isCurrentSession(session)) return@withContext superseded()
+        val mutation = coordinator.applyRefresh(
+            ticket, items, authoritativeUnreadCount, renderer::publish,
+            retracted.copy(acknowledgedIds = stillDeliveredDmAcknowledgments(retracted.acknowledgedIds, deliveredDm, deliveredNow)),
+            deliveredNow.filterValues { it.isTextPreview }.keys,
+        )
             ?: return@withContext superseded()
         renderer.updateAvatars(mutation)
         NotificationSyncOutcome.Succeeded
@@ -107,4 +125,12 @@ class NotificationSyncEngine(context: Context) {
 
     private fun superseded(): NotificationSyncOutcome =
         NotificationSyncOutcome.Retryable(IOException("Notification state changed during refresh"))
+}
+
+internal fun stillDeliveredDmAcknowledgments(
+    acknowledgedIds: Set<String>,
+    deliveredBefore: Map<String, DeliveredDmNotification>,
+    deliveredNow: Map<String, DeliveredDmNotification>,
+): Set<String> = acknowledgedIds.filterTo(mutableSetOf()) { id ->
+    deliveredBefore[id]?.let { it == deliveredNow[id] } == true
 }

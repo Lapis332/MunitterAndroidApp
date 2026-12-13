@@ -16,6 +16,7 @@ data class MunitterNotification(
     val sensitiveMedia: Boolean = false,
     val mediaPreviewAllowed: Boolean = true,
     val sourceNotificationIds: Set<String> = setOf(NotificationIdentity.canonical(id)),
+    val dmTextPreview: Boolean = false,
 )
 
 data class NotificationPage(
